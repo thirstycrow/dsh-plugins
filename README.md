@@ -16,17 +16,26 @@ DeepSeek Harness 的本地插件仓库。每个插件一个目录，通过用户
 
 ## 开发与生效
 
-1. 改插件文件；
-2. 重启 `dsh web`（驱动源码在插件加载时编译进内存，改文件后必须重启）；
-3. 挂载点在 `~/.dsh/cordis.patch.yml`，新增插件也在那里加一行 `- insert:`。
+1. 改插件文件（仓库是 npm 包 `@thirstycrow/dsh-plugins`，见 `package.json`）；
+2. 同步到 profile：`cd ~/.dsh/profiles/web && pnpm add file:/home/jianghua/Projects/dsh-plugins`
+   （file: 链接，无需发布 npm；改完插件文件即自动同步，重装一次只为首次注册）；
+3. 重启 `dsh web`（驱动源码在插件加载时编译进内存，改文件后必须重启）。
+
+挂载点 `~/.dsh/cordis.patch.yml` 用**包名**引用插件，不再写绝对路径
+（loader 的 baseUrl 锚定在 profile 目录，bare specifier 从
+`~/.dsh/profiles/web/node_modules` 解析）。旧绝对路径行的备份在
+`~/.dsh/cordis.patch.yml.bak`。
 
 ## 新增插件
 
 ```
 - insert:
     - id: <plugin-id>
-      name: /home/jianghua/Projects/dsh-plugins/<plugin-name>/<plugin-name>.mjs
+      name: '@thirstycrow/dsh-plugins/<plugin-name>/<plugin-name>.mjs'
 ```
+
+`package.json` 的 `exports` 需要给每个插件文件加一条映射（`files` 同理），
+改完执行上面的 `pnpm add` 同步。
 
 ## 设计结论与踩坑记录（跨会话记忆）
 

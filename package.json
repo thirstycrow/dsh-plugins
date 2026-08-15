@@ -1,0 +1,17 @@
+{
+  "name": "@thirstycrow/dsh-plugins",
+  "version": "0.1.0",
+  "description": "Local plugins for DeepSeek Harness (dsh-browser: Playwright browser tools)",
+  "type": "module",
+  "exports": {
+    "./dsh-browser/dsh-browser.mjs": "./dsh-browser/dsh-browser.mjs"
+  },
+  "files": [
+    "dsh-browser"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thirstycrow/dsh-plugins.git"
+  }
+}
