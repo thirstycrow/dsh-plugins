@@ -1,7 +1,10 @@
 # dsh-plugins
 
 DeepSeek Harness 的本地插件仓库。每个插件一个目录，通过用户级 host 补丁
-(`~/.dsh/cordis.patch.yml` 的 `- insert:` 行) 挂载到所有会话。
+(`~/.dsh/cordis.patch.yml` 的 `- insert:` 行) 挂载——插件代码加载进 host
+组合，因此每个预设的会话都有这份插件。注意工具本身**不在 host 层注册**
+（host 层 tools 会话不可见），而是插件在 `agent/created` 时向每个会话
+自己的 scope 注册，详见下文"工具注册的 scope 机制"。
 
 ## 目录
 
