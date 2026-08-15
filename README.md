@@ -73,6 +73,13 @@ DeepSeek Harness 的本地插件仓库。每个插件一个目录，通过用户
 - `headless: !!headed` 是反转的（历史 bug），正确写法是 `headless: !headed`。
 - 插件加载自用户 home 目录，Node 向上 node_modules walk 够不到 harness
   包：插件本体和驱动都**零 import**，驱动在运行时自找 playwright。
+- 驱动在 ready **之后**崩溃时，`ready.reject` 已被置空（收到 ready 消息时
+  清理）；`failDriver`/`cleanup` 必须判空再 reject，否则 TypeError 造成
+  unhandled rejection（现代 Node 默认直接崩掉宿主进程）且状态残留、后续
+  命令永久挂起。已修复，回归测试在 manager.spec 的 crash/cleanup 用例。
+- 工具默认串行执行（无 `isConcurrencySafe` 声明 → exclusive）；若要并行，
+  必须先给驱动侧 `ensurePage` 加 per-instance 锁，否则同实例并发命令会
+  双重 launch 泄漏浏览器进程。
 
 ### 宿主环境注意（调试插件时）
 
@@ -87,5 +94,14 @@ DeepSeek Harness 的本地插件仓库。每个插件一个目录，通过用户
 ### 插件验证方法
 
 - `node --check <file>.mjs` 验证语法。
-- 测试驱动构建逻辑：用脚本提取 `RAW_DRIVER_LINES` 数组并注入
-  `ENGINE_NAME`，复现插件的 `DRIVER_SOURCE` 拼装，再跑冒烟。
+- `node --test dsh-browser/tests/*.spec.mjs` 跑完整测试套件（零依赖，
+  用 node:test）：
+  - `manager.spec.mjs` 用 stub 驱动进程（不依赖 Playwright/浏览器）
+    覆盖 manager 层：命令往返、驱动崩溃后自动重启且无 unhandled
+    rejection、崩溃时在途命令被拒绝、subprocess 缺失报可读错误、
+    abort 取消与监听器清理、cleanup 行为、engine 配置校验。
+  - `driver.spec.mjs` 用插件真实内嵌驱动 + Chromium 覆盖驱动层：
+    端到端冒烟、未打开实例不留空槽、失败命令不切换默认实例、
+    `browser_close(instance:"")` 语义；找不到 Playwright 时自动 skip。
+- 测试通过 fake host ctx + fake subprocess 黑盒加载插件模块，工具注册
+  路径与 harness 完全一致（`agent/created` → `agent.ctx` → `tools.register`）。

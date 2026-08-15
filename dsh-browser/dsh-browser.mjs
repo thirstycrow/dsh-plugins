@@ -24,6 +24,9 @@ export const name = 'dsh-browser'
 
 export function apply(ctx, config) {
   const engineName = (config && config.engine) || 'chromium'
+  if (engineName !== 'chromium' && engineName !== 'firefox' && engineName !== 'webkit') {
+    throw new Error('[dsh-browser] invalid config.engine "' + engineName + '" (expected chromium | firefox | webkit)')
+  }
   const sandboxPolicy = ctx.get('sandboxPolicy')
   const workspaceRoot = (sandboxPolicy && sandboxPolicy.workspaceRoot) || '/home/jianghua/Projects/deepseek-harness'
 
@@ -107,12 +110,15 @@ export function apply(ctx, config) {
     "}",
     '',
     "async function ensurePage(id, headed, allowCreate) {",
-    "  const inst = instRef(id)",
+    "  let inst = instances[id]",
+    "  if (!inst) {",
+    "    if (!allowCreate) {",
+    "      throw new Error('browser instance \"' + id + '\" is not open; use browser_open(instance:\"' + id + '\") first')",
+    "    }",
+    "    inst = instances[id] = {}",
+    "  }",
     "  if (inst.headed === undefined) inst.headed = !!headed",
     "  if (inst.browser && inst.page) return inst",
-    "  if (!allowCreate) {",
-    "    throw new Error('browser instance \"' + id + '\" is not open; use browser_open(instance:\"' + id + '\") first')",
-    "  }",
     "  if (!inst.browser) inst.browser = await launchBrowser(inst.headed)",
     "  if (!inst.context) inst.context = await inst.browser.newContext({ viewport: { width: 1280, height: 800 } })",
     "  if (!inst.page) inst.page = await inst.context.newPage()",
@@ -121,8 +127,8 @@ export function apply(ctx, config) {
     '',
     "async function withPage(params, fn, allowCreate) {",
     "  const id = (params && params.instance) || currentInstance",
+    "  const inst = await ensurePage(id, params && params.headed, allowCreate)",
     "  currentInstance = id",
-    "  let inst = await ensurePage(id, params && params.headed, allowCreate)",
     "  try {",
     "    return await fn(inst)",
     "  } catch (err) {",
@@ -131,6 +137,8 @@ export function apply(ctx, config) {
     "    // fresh. Post-close behavior policy belongs to the user's prompts, not",
     "    // the plugin: nothing is rebuilt and no guidance is added.",
     "    if (isClosedErr(err)) {",
+    "      const inst = instances[id]",
+    "      if (inst && inst.browser) inst.browser.close().catch(() => {})",
     "      delete instances[id]",
     "      if (currentInstance === id) currentInstance = 'main'",
     "    }",
@@ -140,7 +148,7 @@ export function apply(ctx, config) {
     '',
     "async function goto(params) {",
     "  return withPage(params, async (inst) => {",
-    "    const resp = await inst.page.goto(params.url, { waitUntil: 'domcontentloaded', timeout: params.timeoutMs || 30000 })",
+    "    const resp = await inst.page.goto(params.url, { waitUntil: 'domcontentloaded', timeout: params.timeoutMs ?? 30000 })",
     "    return { ok: true, title: await inst.page.title(), url: inst.page.url(), status: resp ? resp.status() : null }",
     "  }, true)",
     "}",
@@ -195,7 +203,7 @@ export function apply(ctx, config) {
     "  },",
     "  async close(params) {",
     "    const id = params && params.instance",
-    "    if (id) {",
+    "    if (id !== undefined && id !== null) {",
     "      const inst = instances[id]",
     "      if (inst && inst.browser) await inst.browser.close().catch(() => {})",
     "      delete instances[id]",
@@ -253,11 +261,19 @@ export function apply(ctx, config) {
       noteStderr()
       const detail = stderrTail ? err.message + ' (driver stderr: ' + stderrTail + ')' : err.message
       const wrapped = new Error(detail)
-      if (ready) {
-        ready.reject(wrapped)
+      // The ready promise may already have resolved (a healthy driver that
+      // later crashed) — its reject was nulled on the ready message. Guard
+      // before calling and never let a rejection throw here: this is the
+      // crash path and must always finish cleaning state up, or the next
+      // command would hang against stale ready/handle references.
+      const r = ready
+      if (r) {
+        try { if (typeof r.reject === 'function') r.reject(wrapped) } catch (e) { /* ignore */ }
         ready = null
       }
-      for (const entry of pending.values()) entry.reject(wrapped)
+      for (const entry of pending.values()) {
+        try { entry.reject(wrapped) } catch (e) { /* ignore */ }
+      }
       pending.clear()
       handle = undefined
     }
@@ -287,6 +303,11 @@ export function apply(ctx, config) {
           stdio: { stdin: 'pipe', stdout: 'pipe', stderr: { maxBytes: 65536 } },
           graceMs: 5000,
         })
+        // A write to a dead driver's stdin surfaces as an 'error' event on
+        // the pipe; absorb it so the harness process is never taken down by a
+        // command racing the driver's exit (failDriver rejects that pending
+        // entry through the done handler instead).
+        if (handle.stdin) handle.stdin.on('error', () => { /* best-effort pipe */ })
         handle.stdout.setEncoding('utf8')
         handle.stdout.on('data', (chunk) => {
           buf += chunk
@@ -323,15 +344,23 @@ export function apply(ctx, config) {
     }
 
     async function sendCommand(method, params, exec) {
-      if (!ready) startDriver()
-      await ready.promise
+      if (!ready) await startDriver()
+      else await ready.promise
       const id = nextId++
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject })
         const onAbort = () => {
           pending.delete(id)
           reject(new Error('browser command cancelled'))
         }
+        // Drop the abort listener once the command settles so settled
+        // commands do not accumulate listeners on the caller's signal.
+        const removeAbort = () => {
+          if (exec && exec.signal) exec.signal.removeEventListener('abort', onAbort)
+        }
+        pending.set(id, {
+          resolve: (value) => { removeAbort(); resolve(value) },
+          reject: (err) => { removeAbort(); reject(err) },
+        })
         if (exec && exec.signal) {
           if (exec.signal.aborted) { onAbort(); return }
           exec.signal.addEventListener('abort', onAbort, { once: true })
@@ -340,6 +369,7 @@ export function apply(ctx, config) {
           handle.stdin.write(JSON.stringify({ id, method, params: params || {} }) + '\n')
         } catch (err) {
           pending.delete(id)
+          removeAbort()
           reject(err)
         }
       })
@@ -347,14 +377,16 @@ export function apply(ctx, config) {
 
     function cleanup() {
       if (ready) {
-        ready.reject(new Error('browser plugin stopped'))
+        try { if (typeof ready.reject === 'function') ready.reject(new Error('browser plugin stopped')) } catch (e) { /* ignore */ }
         ready = null
       }
       if (handle) {
         try { handle.terminate() } catch (e) { /* already gone */ }
         handle = undefined
       }
-      for (const entry of pending.values()) entry.reject(new Error('browser plugin stopped'))
+      for (const entry of pending.values()) {
+        try { entry.reject(new Error('browser plugin stopped')) } catch (e) { /* ignore */ }
+      }
       pending.clear()
     }
 
